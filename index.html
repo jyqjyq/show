@@ -229,10 +229,10 @@ table.mx td b{color:var(--ink)}
 
 <!-- 6 路径B 机理 -->
 <section class="slide" data-notes="路径B是生产上真实写入坏数据的路径。四步机理+双产物（undefined 坏键 + SN="undefined"）。强调两个更正：载体是 PUT template/self 请求体不是 upload/file；8月闸只收了一个入口，11月 ZYKS-2587 聚合路径开出第二个洞，68小时产出6模板，12-04 V11 修复上线闭合。">
-  <h2><span class="no">05</span>路径 B 机理：一个 <code class="hl">undefined</code> 是怎么写进数据库的 <span class="badge warn">生产实证 · UI已被护栏收口</span></h2>
+  <h2><span class="no">05</span>路径 B 机理：一个 <code class="hl">undefined</code> 是怎么写进数据库的 <span class="badge warn">双产物 · 11 月回归实证 · 12-04 闭合</span></h2>
   <div class="cols" style="grid-template-columns:1.15fr 1fr">
     <div style="display:flex;flex-direction:column;gap:1.4vh;min-height:0">
-      <div class="card frag" style="flex:0 0 auto"><h3><span class="stepno">B1</span>合并批阅请求</h3><p>右栏「填空题：一框分别打分 › 修改」→ 选合并 → 前端调 <code>POST /questions/bank/merge</code>，然后把响应里的 <code>data.id</code> 直接赋给 <code>questionKey</code>（同型代码共 4 处：CustomizedSchoolBased.vue:1696/1723、index.vue:1860/1887、EnglishWordCard.vue:416）。</p></div>
+      <div class="card frag" style="flex:0 0 auto"><h3><span class="stepno">B1</span>两个入口，同一赋值</h3><p>旧入口：右栏「填空题 › 修改」选合并批阅；新入口（11 月）：ZYKS-2587 一题多空<b>聚合块</b>。两者都把 merge 响应的 <code>data.id</code> 直接赋给 <code>questionKey</code>（同型代码 4 处：CustomizedSchoolBased.vue:1696/1723、index.vue:1860/1887、EnglishWordCard.vue:416）——8 月闸只关了旧入口的默认模式，<b>没碰赋值与刮取</b>。</p></div>
       <div class="card frag" style="flex:0 0 auto"><h3><span class="stepno">B2</span>响应缺 id → JS 语言细节背刺</h3><p>异常场景下响应没有 <code>id</code> → <code>questionKey = undefined</code>。<span class="hl">JSON.stringify 会直接丢掉值为 undefined 的属性</span> → 保存①落库的 template_info 里，这道题<b>没有 questionKey 字段</b>（不是 null，是"不存在"）。</p></div>
       <div class="card frag" style="flex:0 0 auto"><h3><span class="stepno">B3</span>双产物：坏键 + 坏 SN</h3><p>① <code>additional[undefined]</code> → 字面量 <span class="hl">"undefined"</span> 键进 template_info；② 合并块渲染时 <code>:question-id</code> 绑定 undefined → DOM 属性字符串化 → 刮取 <code>getAttribute</code> 原样拿走 → <span class="hl">"SN":"undefined"</span> 进布局 JSON（由 <code>PUT /homework/template/self</code> 请求体携带，测试环境活体捕获 36,358 字节）。</p></div>
       <div class="card frag" style="flex:0 0 auto"><h3><span class="stepno">B4</span>垃圾键永久留存</h3><p>合并保留逻辑（AnswerSheetTools.vue:1064-1067）会把旧 additional 的键原样带进新保存 → <b>之后每次保存都背着这个键</b>，该题在模板中的映射从此丢失。</p></div>
@@ -286,6 +286,7 @@ JSON.stringify({ a: null })        <span class="c">// => '{"a":null}'  null 会�
     <tr><td><b>3715924</b></td><td class="mono">self202611301796005901593</td><td>187050</td><td>11-30 11:15</td><td>补采样命中</td></tr>
     <tr><td><b>3719161</b></td><td class="mono">self202611301796028285314</td><td>174341</td><td>11-30 16:58</td><td>补采样命中（末例）</td></tr>
   </table>
+  <div class="card frag" style="flex:0 0 auto;margin-top:1.6vh;padding:1.6vh 1.4vw"><p class="mono" style="font-size:1.7vh;line-height:1.9"><b>代码时间线</b>　08-18 闸 3254e3fa3（merge-base 证实在生产分支）→ 11-23 ZYKS-2587 开发（7681a6dc / 8864dee7 / 999af09a）→ 11-26 合入生产线 631a8abe → <span class="hl">约 11-27 上线 · 窗口开 22:04</span> → 11-30 16:58 末例 → 12-03 V11 f2770207 + 合并 1d6f0e26 → <span class="hlok">12-04 17:04 出包 88d88ebd 上线 · 窗口闭</span> → 12-07 普查：12 月抽样零新增</p></div>
   <div class="cols frag" style="flex:0 0 auto;margin-top:1.8vh">
     <div class="card"><h3>普查方法（性能安全）</h3><p class="small">homework_template 468 万行 / 217GB / 无 update_time 领头索引 → <b>全表 LIKE 必炸 IOPS</b>。两段式：保存埋点表（id 与时间单调）主键分桶定时间窗 → 每桶 DISTINCT 早停取 800~2000 模板 id → 回模板表<b>主键点查</b> + conf LIKE；每查只碰几千行 blob，全程 max_execution_time。</p></div>
     <div class="card"><h3>窗口闭合证据</h3><p class="small">保存时刻 11-27 22:03:37 题库<b>批量创建 module=130 占位题成功</b>（sn 全为正常 uuid）→ id 丢在前端回写。12-01 09:05 → 12-07 四段抽样零命中；线上构建 88d88ebd（12-04 17:04 出包）经 merge-base 证实<b>含 V11 修复</b>。</p></div>
@@ -313,7 +314,7 @@ if (ids.contains(<span class="r">null</span>) || ids.contains(0L))
     </div>
     <div style="display:flex;flex-direction:column;gap:1.4vh">
       <div class="card frag"><h3>判定式（拿任何一张卡 2 分钟定性）</h3><p class="mono" style="font-size:1.8vh;line-height:2">F3: 作答分表存在 <b>question_id IS NULL</b> 的行<br>→ <span class="hl">这张卡的详情弹窗必现</span><br>→ 删掉/挂接该行，弹窗立刻消失</p><p class="mt small">脚本：<code>bash scripts/fingerprint.sh &lt;prod|test&gt; &lt;templateId&gt; [extId] [schoolYear]</code>（四指纹：F1 坏键 / F2 空键 / F3 NULL行 / F4 孤儿）</p></div>
-      <div class="card frag"><h3>实证记录</h3><p><b>生产</b>：模板 3691344 的 60 张卡全部命中 F3，SLS 499 次/24h，与用户报的题卡 1332374646011875733 完全吻合。<br><b>测试</b>：向分表 20267 插入一行 question_id=NULL（id 8888…1001，已回滚删除），读链路即复现同一异常。</p></div>
+      <div class="card frag"><h3>实证记录</h3><p><b>生产</b>：模板 3691344 的 60 张卡全部命中 F3，SLS 499 次/24h，与用户报的题卡 1332374646011875733 完全吻合；该模板 conf 已于 12-04 被老师重存自愈，<b>但 NULL 行仍在</b>——不清理弹窗不止。<br><b>测试</b>：向分表 20267 插入一行 question_id=NULL（id 8888…1001，已回滚删除），读链路即复现同一异常。</p></div>
       <div class="card frag" style="border-left:7px solid var(--teal)"><h3>为什么它是"必现"而不是"偶发"</h3><p>报错不依赖时序、并发或网络——<b>坏行是静态数据</b>，每次打开详情都会重新读一遍、重新把 null 传给题库。数据不修，弹窗永远在。</p></div>
     </div>
   </div>
@@ -328,7 +329,7 @@ if (ids.contains(<span class="r">null</span>) || ids.contains(0L))
     <tr><td><b>B</b></td><td>编辑器 › 填空题打分方式 › <b>合并批阅</b> / <b>一题多空聚合</b>（缺 id 时）</td><td>template_info 字面量 <code>"undefined"</code> 键 + 布局 JSON <code>"SN":"undefined"</code></td><td><span class="badge warn">11 月复发一次：11-27→11-30 6 模板 · 12-04 修复上线后闭合</span></td><td>普查 6 模板 + 保存时刻占位题创建实锤 + 部署构建含 V11；8 月闸只收一个入口</td></tr>
     <tr><td><b>C</b></td><td>坏模板布置作业 → 学生扫卡 → <b>打开扫描管理详情</b></td><td>NULL 作答行 → 弹窗「题目ID不能为0或者null」</td><td><span class="badge bad">有坏行即 100% 必现</span></td><td>生产 60 卡 / 499 次/24h；测试库造形态即中（已回滚）</td></tr>
   </table>
-  <p class="small frag mt" style="color:var(--ink2)">已排除路径（实测不产生坏键）：题目重排、新增题目、单纯双击保存、刷新后再保存。「undefined」键与题型无关——生产案例二（3691366）的值呈选择题形态，证明触发不限于填空。</p>
+  <p class="small frag mt" style="color:var(--ink2)">已排除路径（实测不产生坏键）：题目重排、新增题目、单纯双击保存、刷新后再保存。两种产物同源（都因缺 id）：additional「undefined」键 = 12-05 取证的 3691344/3691366；SN="undefined" = 本次普查的 6 模板。</p>
 </section>
 
 <!-- 9 修复 -->
